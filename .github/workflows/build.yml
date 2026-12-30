@@ -8,6 +8,759 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: unzip -o rwin.zip
+      - name: Imza anahtari
+        env:
+          ANAHTAR: ${{ secrets.ANAHTAR }}
+        run: |
+          test -n "$ANAHTAR" || { echo "::error::ANAHTAR secret eklenmemis"; exit 1; }
+          echo "$ANAHTAR" | base64 -di > app/imza.p12
+      - name: Dosya 1
+        run: |
+          cat > app/src/main/java/com/merhaba/masaustu/MainActivity.kt <<'SON'
+          package com.merhaba.masaustu
+
+          import android.app.Activity
+          import android.net.Uri
+          import android.media.AudioTrack
+          import android.media.AudioFormat
+          import android.media.AudioAttributes
+          import android.graphics.PixelFormat
+          import android.graphics.ImageDecoder
+          import android.app.AlertDialog
+          import android.app.ActivityManager
+          import android.app.ActivityOptions
+          import android.content.*
+          import android.graphics.Color
+          import android.graphics.Rect
+          import android.graphics.drawable.Drawable
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.text.Editable
+          import android.text.TextWatcher
+          import android.view.*
+          import android.widget.*
+
+          class Oge(val anahtar: String, val ad: String, val emoji: String?, val simge: Drawable?)
+
+          class MainActivity : Activity() {
+              private lateinit var alan: FrameLayout
+              private lateinit var duvar: ImageView
+              private var ustte = false
+              private lateinit var menu: LinearLayout
+              private lateinit var arama: EditText
+              private lateinit var liste: LinearLayout
+              private lateinit var cubukSimgeleri: LinearLayout
+              private val ayar by lazy { getSharedPreferences("masa", MODE_PRIVATE) }
+              private val acik = linkedSetOf<String>()
+              private val secili = mutableSetOf<String>()
+              private var uygulamalar = listOf<Oge>()
+              private val ozel = listOf(
+                  Oge("@pc", "Bilgisayarım", "🖥️", null),
+                  Oge("@cop", "Çöp Kutusu", "🗑️", null),
+                  Oge("@panel", "Denetim Masası", "⚙️", null),
+                  Oge("@telefon", "Telefona Dön", "📱", null)
+              )
+              private val renkler = listOf(
+                  intArrayOf(0xFF0B2E4F.toInt(), 0xFF146C78.toInt(), 0xFF3B2F6B.toInt()),
+                  intArrayOf(0xFF0A1F44.toInt(), 0xFF1565C0.toInt(), 0xFF0A1F44.toInt()),
+                  intArrayOf(0xFF111111.toInt(), 0xFF333A45.toInt(), 0xFF111111.toInt())
+              )
+
+              private fun dp(n: Int) = (n * resources.displayMetrics.density).toInt()
+              private fun bul(k: String): Oge? {
+                  val o = if (k.startsWith("@k:")) Oge(k, "Yeni klasör", "📁", null)
+                      else (ozel + uygulamalar).find { it.anahtar == k } ?: return null
+                  val ad = ayar.getString("ad:$k", null) ?: return o
+                  return Oge(k, ad, o.emoji, o.simge)
+              }
+              private fun kume(ad: String) = ayar.getStringSet(ad, emptySet())!!.toMutableSet()
+              private fun kumeDegistir(ad: String, k: String, ekle: Boolean) {
+                  val s = kume(ad)
+                  if (ekle) s.add(k) else s.remove(k)
+                  ayar.edit().putStringSet(ad, s).apply()
+                  ciz()
+              }
+              private fun bildir(m: String) = Toast.makeText(this, m, Toast.LENGTH_LONG).show()
+
+              private fun yazi(m: String, boyut: Float = 14f) = TextView(this).apply {
+                  text = m
+                  textSize = boyut
+                  setTextColor(Color.WHITE)
+                  gravity = Gravity.CENTER
+              }
+
+              private fun gorsel(o: Oge, boy: Int): View =
+                  if (o.simge == null) yazi(o.emoji ?: "", boy * 0.7f)
+                  else ImageView(this).apply { setImageDrawable(o.simge) }
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val kok = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  val orta = FrameLayout(this)
+                  alan = FrameLayout(this)
+                  duvar = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+                  orta.addView(duvar, FrameLayout.LayoutParams(-1, -1))
+                  orta.addView(alan)
+
+                  menu = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(dp(10), dp(8), dp(10), dp(8))
+                      isClickable = true
+                  }
+                  arama = EditText(this).apply {
+                      hint = "🔍 Uygulama ara"
+                      isSingleLine = true
+                      setTextColor(Color.WHITE)
+                      setHintTextColor(Color.LTGRAY)
+                  }
+                  arama.addTextChangedListener(object : TextWatcher {
+                      override fun afterTextChanged(s: Editable?) = listele()
+                      override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                      override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                  })
+                  liste = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  val alt = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                  val kisi = yazi("👤 " + ayar.getString("kisi", "Kullanıcı")).apply {
+                      gravity = Gravity.START
+                      setPadding(dp(8), dp(10), 0, dp(6))
+                      setOnClickListener {
+                          menuKapat()
+                          adSor("Kullanıcı adı", ayar.getString("kisi", "")!!) { ad ->
+                              ayar.edit().putString("kisi", ad).apply()
+                              text = "👤 $ad"
+                          }
+                      }
+                  }
+                  alt.addView(kisi, LinearLayout.LayoutParams(0, -2, 1f))
+                  alt.addView(yazi("🔴 Güç").apply {
+                      setPadding(dp(12), dp(10), dp(8), dp(6))
+                      setOnClickListener {
+                          secenekler(this, "Uyku" to { gucEylemi(8) }, "Kapat" to { gucEylemi(6) }, "Yeniden başlat" to { gucEylemi(6) })
+                      }
+                  })
+                  menu.addView(arama)
+                  menu.addView(ScrollView(this).apply { addView(liste) }, LinearLayout.LayoutParams(-1, 0, 1f))
+                  menu.addView(alt)
+                  menu.background = kutu(0xF2202630.toInt(), 14)
+
+                  val cubuk = LinearLayout(this).apply {
+                      setBackgroundColor(0xB3171C24.toInt())
+                      gravity = Gravity.CENTER
+                  }
+                  fun dugme(m: String, is_: () -> Unit) = yazi(m, 22f).apply {
+                      setPadding(dp(14), 0, dp(14), 0)
+                      setOnClickListener { is_() }
+                      cubuk.addView(this, LinearLayout.LayoutParams(-2, -1))
+                  }
+                  val baslat = ImageView(this).apply {
+                      setImageResource(R.drawable.baslat)
+                      setPadding(dp(10), dp(6), dp(10), dp(6))
+                      setOnClickListener { if (menu.parent != null) menuKapat() else menuGoster() }
+                  }
+                  cubuk.addView(baslat, LinearLayout.LayoutParams(dp(60), -1))
+                  cubukSimgeleri = LinearLayout(this)
+                  cubukSimgeleri.setOnLongClickListener { cubukMenusu(it); true }
+                  cubukSimgeleri.setOnContextClickListener { cubukMenusu(it); true }
+                  val kaydir = HorizontalScrollView(this).apply { isFillViewport = true; addView(cubukSimgeleri) }
+                  cubuk.addView(kaydir, LinearLayout.LayoutParams(-2, -1))
+                  cubuk.setOnLongClickListener { cubukMenusu(it); true }
+                  cubuk.setOnContextClickListener { cubukMenusu(it); true }
+
+                  kok.addView(orta, LinearLayout.LayoutParams(-1, 0, 1f))
+                  kok.addView(cubuk, LinearLayout.LayoutParams(-1, dp(52)))
+                  kok.setOnApplyWindowInsetsListener { v, i ->
+                      val k = i.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
+                      v.setPadding(k.left, k.top, k.right, k.bottom)
+                      i
+                  }
+                  setContentView(kok)
+                  arkaPlan()
+
+                  masaDokunma()
+                  if (b == null) acilisSesi()
+                  alan.addOnLayoutChangeListener { _, l, t, r, d, el, et, er, ed ->
+                      if (r - l != er - el || d - t != ed - et) alan.post { ciz() }
+                  }
+                  if (!ayar.contains("masa")) {
+                      ayar.edit().putStringSet("masa", ozel.map { it.anahtar }.toSet()).apply()
+                  }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  val sorgu = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  uygulamalar = packageManager.queryIntentActivities(sorgu, 0).map {
+                      val c = ComponentName(it.activityInfo.packageName, it.activityInfo.name)
+                      Oge(c.flattenToString(), it.loadLabel(packageManager).toString(), null, it.loadIcon(packageManager))
+                  }.sortedBy { it.ad.lowercase() }
+                  listele()
+                  alan.post { ciz() }
+              }
+
+              @Deprecated("Deprecated in Java")
+              override fun onBackPressed() { menuKapat() }
+
+              private fun arkaPlan() {
+                  val secim = ayar.getInt("renk", -1)
+                  val uri = ayar.getString("foto", null)
+                  duvar.background = null
+                  if (secim >= 0) {
+                      duvar.setImageDrawable(null)
+                      duvar.background = GradientDrawable(GradientDrawable.Orientation.TL_BR, renkler[secim])
+                      return
+                  }
+                  try {
+                      if (uri == null) duvar.setImageResource(R.drawable.duvar)
+                      else duvar.setImageDrawable(ImageDecoder.decodeDrawable(
+                          ImageDecoder.createSource(contentResolver, Uri.parse(uri))) { c, bilgi, _ ->
+                              c.setTargetSampleSize(maxOf(1, maxOf(bilgi.size.width, bilgi.size.height) / 2000))
+                          })
+                  } catch (e: Exception) {
+                      duvar.setImageResource(R.drawable.duvar)
+                  }
+              }
+
+              private fun arkaPlanSec(renk: Int, foto: String?) {
+                  ayar.edit().putInt("renk", renk).putString("foto", foto).apply()
+                  arkaPlan()
+              }
+
+              private fun arkaPlanMenusu(capa: View) = secenekler(capa,
+                  "R’Win duvar kağıdı" to { arkaPlanSec(-1, null) },
+                  "Galeriden fotoğraf seç" to {
+                      startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT)
+                          .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 7)
+                  },
+                  "Düz renk geçişi" to { arkaPlanSec((ayar.getInt("renk", -1) + 1) % renkler.size, null) })
+
+              @Deprecated("Deprecated in Java")
+              override fun onActivityResult(istek: Int, sonuc: Int, veri: Intent?) {
+                  val uri = veri?.data ?: return
+                  if (istek != 7 || sonuc != RESULT_OK) return
+                  contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                  arkaPlanSec(-1, uri.toString())
+              }
+
+              // Başlat menüsü, pencerelerin üstünde kalması için ayrı bir üst katmanda açılır.
+              private fun menuGoster() {
+                  if (menu.parent != null) return
+                  if (!Settings.canDrawOverlays(this)) {
+                      bildir("R’Win için “Diğer uygulamaların üzerinde göster” iznini aç")
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                      return
+                  }
+                  val m = resources.displayMetrics
+                  val p = WindowManager.LayoutParams(
+                      minOf(dp(340), m.widthPixels), m.heightPixels * 7 / 10,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                      PixelFormat.TRANSLUCENT)
+                  p.gravity = Gravity.BOTTOM or Gravity.START
+                  p.y = dp(52)
+                  p.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                  p.width = minOf(dp(380), m.widthPixels - dp(16))
+                  p.y = dp(60)
+                  arama.setText("")
+                  listele()
+                  windowManager.addView(menu, p)
+                  menu.alpha = 0f
+                  menu.translationY = dp(40).toFloat()
+                  menu.animate().alpha(1f).translationY(0f).setDuration(180).start()
+                  ustte = true
+              }
+
+              private fun menuKapat() {
+                  if (!ustte) return
+                  windowManager.removeView(menu)
+                  ustte = false
+              }
+
+              override fun onStop() {
+                  menuKapat()
+                  super.onStop()
+              }
+
+              private fun cubukMenusu(capa: View) {
+                  val bellek = ActivityManager.MemoryInfo()
+                  (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(bellek)
+                  val dolu = 100 - bellek.availMem * 100 / bellek.totalMem
+                  secenekler(capa,
+                      "Görev Yöneticisi (RAM %$dolu dolu)" to { gucEylemi(3) },
+                      "Masaüstünü göster" to { gucEylemi(2) },
+                      "Ayarlar" to { startActivity(Intent(Settings.ACTION_SETTINGS)) },
+                      "Uygulama yönetimi" to { startActivity(Intent(Settings.ACTION_APPLICATION_SETTINGS)) },
+                      "Arka planı değiştir" to { arkaPlanMenusu(capa) })
+              }
+
+              private fun secenekler(capa: View, vararg s: Pair<String, () -> Unit>) {
+                  if (capa.rootView === menu) {
+                      val d = AlertDialog.Builder(this)
+                          .setItems(s.map { it.first }.toTypedArray()) { _, i -> s[i].second() }.create()
+                      d.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
+                      d.show()
+                      return
+                  }
+                  val p = PopupMenu(this, capa)
+                  s.forEachIndexed { i, c -> p.menu.add(0, i, i, c.first) }
+                  p.setOnMenuItemClickListener { s[it.itemId].second(); true }
+                  p.show()
+              }
+
+              private fun masaMenusu(x: Float, y: Float) {
+                  val capa = View(this)
+                  alan.addView(capa, FrameLayout.LayoutParams(1, 1))
+                  capa.x = x
+                  capa.y = y
+                  capa.post {
+                      secenekler(capa,
+                          "Yenile" to { ciz() },
+                          "Simgeleri hizala" to {
+                              val d = ayar.edit()
+                              kume("masa").forEach { d.remove("x$it").remove("y$it") }
+                              d.apply()
+                              ciz()
+                          },
+                          "Uygulama ekle" to { menuGoster(); bildir("Uygulamaya uzun bas > Masaüstüne ekle") },
+                          "Arka planı değiştir" to { arkaPlanMenusu(capa) },
+                          "Yeni klasör" to {
+                              kumeDegistir("masa", "@k:" + System.currentTimeMillis(), true)
+                          },
+                          (if (ayar.getBoolean("sesKapali", false)) "Sesleri aç" else "Sesleri kapat") to {
+                              ayar.edit().putBoolean("sesKapali", !ayar.getBoolean("sesKapali", false)).apply()
+                          },
+                          "Görüntü ayarları" to { startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) },
+                          "Varsayılan ana ekran yap" to { startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }
+                      )
+                  }
+              }
+
+              private fun kutu(renk: Int, kose: Int) = GradientDrawable().apply {
+                  setColor(renk)
+                  cornerRadius = dp(kose).toFloat()
+              }
+
+              private fun boya(v: View) {
+                  v.background = if (v.tag in secili) kutu(0x554CC2FF, 6).apply { setStroke(dp(1), 0xFF4CC2FF.toInt()) } else null
+              }
+
+              private fun simgeler() = (0 until alan.childCount).map { alan.getChildAt(it) }.filter { it.tag is String }
+
+              private fun tikSesi(v: View) {
+                  if (!ayar.getBoolean("sesKapali", false)) v.playSoundEffect(SoundEffectConstants.CLICK)
+              }
+
+              private fun acilisSesi() {
+                  if (ayar.getBoolean("sesKapali", false)) return
+                  val hiz = 22050
+                  val notalar = listOf(523.25, 659.25, 783.99, 1046.5)
+                  val veri = ShortArray(hiz * 3 / 2) { i ->
+                      var t = 0.0
+                      notalar.forEachIndexed { n, f ->
+                          val z = i.toDouble() / hiz - n * 0.14
+                          if (z > 0) t += Math.sin(2 * Math.PI * f * z) * Math.exp(-3.0 * z) * minOf(1.0, z * 40)
+                      }
+                      (t * 5000).toInt().toShort()
+                  }
+                  val parca = AudioTrack.Builder()
+                      .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION).build())
+                      .setAudioFormat(AudioFormat.Builder().setSampleRate(hiz).setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                          .setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+                      .setTransferMode(AudioTrack.MODE_STATIC)
+                      .setBufferSizeInBytes(veri.size * 2).build()
+                  parca.write(veri, 0, veri.size)
+                  parca.play()
+                  alan.postDelayed({ parca.release() }, 2500)
+              }
+
+              // Boş alan: sürükle = çoklu seçim, uzun bas veya sağ tık = menü.
+              private fun masaDokunma() {
+                  var bx = 0f
+                  var by = 0f
+                  var cerceve: View? = null
+                  var bitti = false
+                  val uzun = Runnable { bitti = true; masaMenusu(bx, by) }
+                  alan.setOnTouchListener { _, e ->
+                      when (e.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              bx = e.x; by = e.y; bitti = false
+                              menuKapat()
+                              secili.clear()
+                              simgeler().forEach { boya(it) }
+                              if (e.buttonState and MotionEvent.BUTTON_SECONDARY != 0) { bitti = true; masaMenusu(bx, by) }
+                              else alan.postDelayed(uzun, 500)
+                          }
+                          MotionEvent.ACTION_MOVE -> if (!bitti && (cerceve != null || Math.abs(e.x - bx) + Math.abs(e.y - by) > dp(10))) {
+                              alan.removeCallbacks(uzun)
+                              val c = cerceve ?: View(this).also {
+                                  it.background = kutu(0x334CC2FF, 2).apply { setStroke(dp(1), 0xFF4CC2FF.toInt()) }
+                                  alan.addView(it, FrameLayout.LayoutParams(0, 0))
+                                  cerceve = it
+                              }
+                              val r = Rect(minOf(bx, e.x).toInt(), minOf(by, e.y).toInt(), maxOf(bx, e.x).toInt(), maxOf(by, e.y).toInt())
+                              c.x = r.left.toFloat()
+                              c.y = r.top.toFloat()
+                              c.layoutParams = FrameLayout.LayoutParams(r.width(), r.height())
+                              simgeler().forEach {
+                                  val k = it.tag as String
+                                  if (Rect.intersects(r, Rect(it.x.toInt(), it.y.toInt(), it.x.toInt() + it.width, it.y.toInt() + it.height))) secili.add(k)
+                                  else secili.remove(k)
+                                  boya(it)
+                              }
+                          }
+                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                              alan.removeCallbacks(uzun)
+                              cerceve?.let { alan.removeView(it) }
+                              cerceve = null
+                          }
+                      }
+                      true
+                  }
+              }
+
+              private fun adSor(baslik: String, eski: String, tamam: (String) -> Unit) {
+                  val giris = EditText(this).apply { setText(eski); isSingleLine = true }
+                  AlertDialog.Builder(this).setTitle(baslik).setView(giris)
+                      .setPositiveButton("Tamam") { _, _ -> if (giris.text.isNotBlank()) tamam(giris.text.toString().trim()) }
+                      .setNegativeButton("İptal", null).show()
+              }
+
+              private fun klasorAc(o: Oge) {
+                  val icerik = kume("ic:" + o.anahtar).mapNotNull { bul(it) }
+                  if (icerik.isEmpty()) { bildir("Klasör boş. Simgeleri üzerine sürükle."); return }
+                  AlertDialog.Builder(this).setTitle("📁 " + o.ad)
+                      .setItems(icerik.map { it.ad }.toTypedArray()) { _, i -> ac(icerik[i].anahtar) }
+                      .setNeutralButton("Tümünü masaüstüne al") { _, _ -> klasorBosalt(o.anahtar) }
+                      .show()
+              }
+
+              private fun klasorBosalt(k: String) {
+                  val masa = kume("masa")
+                  masa.addAll(kume("ic:$k"))
+                  ayar.edit().putStringSet("masa", masa).remove("ic:$k").apply()
+                  ciz()
+              }
+
+              private fun klasoreTasi(klasor: String, anahtarlar: Set<String>) {
+                  val tasinan = anahtarlar.filter { !it.startsWith("@k:") && it != "@telefon" }
+                  val masa = kume("masa").apply { removeAll(tasinan.toSet()) }
+                  val ic = kume("ic:$klasor").apply { addAll(tasinan) }
+                  ayar.edit().putStringSet("masa", masa).putStringSet("ic:$klasor", ic).apply()
+                  secili.clear()
+                  ciz()
+              }
+
+              private fun ciz() {
+                  alan.removeAllViews()
+                  val satir = maxOf(1, alan.height / dp(92))
+                  val copVar = uygulamalar.any { it.anahtar.startsWith("com.sec.android.app.myfiles/") }
+                  val sirali = kume("masa").filter { it != "@cop" || copVar }.mapNotNull { bul(it) }.sortedBy { o ->
+                      val i = ozel.indexOfFirst { it.anahtar == o.anahtar }
+                      if (i < 0) "z" + o.ad else "a$i"
+                  }
+                  sirali.forEachIndexed { i, o ->
+                      val v = LinearLayout(this).apply {
+                          orientation = LinearLayout.VERTICAL
+                          gravity = Gravity.CENTER
+                          tag = o.anahtar
+                          addView(gorsel(o, 44), LinearLayout.LayoutParams(dp(48), dp(48)))
+                          addView(yazi(o.ad, 11f).apply { maxLines = 2 })
+                      }
+                      alan.addView(v, FrameLayout.LayoutParams(dp(88), dp(88)))
+                      v.x = ayar.getFloat("x" + o.anahtar, (i / satir * dp(92)).toFloat())
+                      v.y = ayar.getFloat("y" + o.anahtar, (i % satir * dp(92)).toFloat())
+                      boya(v)
+                      v.setOnHoverListener { _, e ->
+                          if (e.actionMasked == MotionEvent.ACTION_HOVER_ENTER) v.background = kutu(0x33FFFFFF, 6)
+                          else if (e.actionMasked == MotionEvent.ACTION_HOVER_EXIT) boya(v)
+                          false
+                      }
+                      surukle(v, o)
+                  }
+                  cubukSimgeleri.removeAllViews()
+                  (kume("bar") + acik).mapNotNull { bul(it) }.forEach { o ->
+                      val k = FrameLayout(this)
+                      k.addView(gorsel(o, 28), FrameLayout.LayoutParams(dp(32), dp(32), Gravity.CENTER))
+                      if (o.anahtar in acik) {
+                          k.addView(View(this).apply { background = kutu(0xFF4CC2FF.toInt(), 2) },
+                              FrameLayout.LayoutParams(dp(16), dp(3), Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+                      }
+                      k.setOnClickListener {
+                          tikSesi(it)
+                          it.animate().scaleX(0.8f).scaleY(0.8f).setDuration(80)
+                              .withEndAction { it.animate().scaleX(1f).scaleY(1f).start(); ac(o.anahtar) }.start()
+                      }
+                      k.setOnLongClickListener {
+                          secenekler(k,
+                              "Görev çubuğuna sabitle" to { kumeDegistir("bar", o.anahtar, true) },
+                              "Çubuktan kaldır" to { acik.remove(o.anahtar); kumeDegistir("bar", o.anahtar, false) })
+                          true
+                      }
+                      cubukSimgeleri.addView(k, LinearLayout.LayoutParams(dp(48), -1))
+                  }
+              }
+
+              private fun ikonMenusu(v: View, o: Oge) = secenekler(v,
+                  "Aç" to { ac(o.anahtar) },
+                  "Yeniden adlandır" to {
+                      adSor("Yeni ad", o.ad) { ayar.edit().putString("ad:" + o.anahtar, it).apply(); ciz() }
+                  },
+                  "Görev çubuğuna sabitle" to {
+                      if (o.anahtar.startsWith("@k:")) bildir("Klasör sabitlenemez") else kumeDegistir("bar", o.anahtar, true)
+                  },
+                  "Masaüstünden kaldır" to {
+                      if (o.anahtar == "@telefon") bildir("Bu simge kalmalı")
+                      else {
+                          if (o.anahtar.startsWith("@k:")) klasorBosalt(o.anahtar)
+                          kumeDegistir("masa", o.anahtar, false)
+                      }
+                  })
+
+              // Tek dokunuş: seç. Çift: aç. Uzun bas: sağ tık. Uzun bas ve sürükle: taşı.
+              private fun surukle(v: View, o: Oge) {
+                  var bx = 0f
+                  var by = 0f
+                  var hazir = false
+                  var tasindi = false
+                  var son = 0L
+                  val uzun = Runnable {
+                      hazir = true
+                      v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                  }
+                  v.setOnTouchListener { _, e ->
+                      when (e.actionMasked) {
+                          MotionEvent.ACTION_DOWN -> {
+                              bx = e.rawX; by = e.rawY; hazir = false; tasindi = false
+                              if (o.anahtar !in secili) secili.clear()
+                              secili.add(o.anahtar)
+                              simgeler().forEach { boya(it) }
+                              if (e.buttonState and MotionEvent.BUTTON_SECONDARY != 0) ikonMenusu(v, o)
+                              else v.postDelayed(uzun, 450)
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              val dx = e.rawX - bx
+                              val dy = e.rawY - by
+                              if (tasindi || Math.abs(dx) + Math.abs(dy) > dp(8)) {
+                                  if (!hazir) v.removeCallbacks(uzun)
+                                  tasindi = true
+                                  simgeler().filter { it.tag in secili }.forEach {
+                                      it.x = (it.x + dx).coerceIn(0f, maxOf(0, alan.width - it.width).toFloat())
+                                      it.y = (it.y + dy).coerceIn(0f, maxOf(0, alan.height - it.height).toFloat())
+                                  }
+                                  bx = e.rawX; by = e.rawY
+                              }
+                          }
+                          MotionEvent.ACTION_UP -> {
+                              v.removeCallbacks(uzun)
+                              if (tasindi) {
+                                  val hedef = simgeler().firstOrNull {
+                                      val k = it.tag as String
+                                      k.startsWith("@k:") && k !in secili &&
+                                          Math.abs(it.x - v.x) < dp(44) && Math.abs(it.y - v.y) < dp(44)
+                                  }
+                                  if (hedef != null) klasoreTasi(hedef.tag as String, secili.toSet())
+                                  else {
+                                      val d = ayar.edit()
+                                      simgeler().filter { it.tag in secili }.forEach {
+                                          d.putFloat("x" + it.tag, it.x).putFloat("y" + it.tag, it.y)
+                                      }
+                                      d.apply()
+                                  }
+                              }
+                              else if (hazir) ikonMenusu(v, o)
+                              else if (e.eventTime - son < 400) { tikSesi(v); ac(o.anahtar) }
+                              else son = e.eventTime
+                          }
+                          MotionEvent.ACTION_CANCEL -> v.removeCallbacks(uzun)
+                      }
+                      true
+                  }
+              }
+
+              private fun uygulamaMenusu(v: View, o: Oge) = secenekler(v,
+                  "Pencerede aç" to { ac(o.anahtar) },
+                  "Tam ekran aç" to { ac(o.anahtar, false) },
+                  "Masaüstüne ekle" to { kumeDegistir("masa", o.anahtar, true) },
+                  "Görev çubuğuna ekle" to { kumeDegistir("bar", o.anahtar, true) },
+                  (if (o.anahtar in kume("sabit")) "Başlat'tan kaldır" else "Başlat'a sabitle") to {
+                      kumeDegistir("sabit", o.anahtar, o.anahtar !in kume("sabit"))
+                      listele()
+                  })
+
+              private fun bagla(v: View, o: Oge) {
+                  v.setOnClickListener { tikSesi(it); ac(o.anahtar) }
+                  v.setOnLongClickListener { uygulamaMenusu(v, o); true }
+                  v.setOnContextClickListener { uygulamaMenusu(v, o); true }
+              }
+
+              private fun baslik(m: String) = yazi(m, 13f).apply {
+                  gravity = Gravity.START
+                  setPadding(dp(4), dp(10), 0, dp(6))
+              }
+
+              private fun listele() {
+                  liste.removeAllViews()
+                  val aranan = arama.text.toString()
+                  if (aranan.isEmpty()) {
+                      liste.addView(baslik("Sabitlenenler"))
+                      val izgara = GridLayout(this).apply { columnCount = 4 }
+                      val sabit = kume("sabit").mapNotNull { bul(it) }.ifEmpty { uygulamalar.take(8) }
+                      sabit.forEach { o ->
+                          val h = LinearLayout(this).apply {
+                              orientation = LinearLayout.VERTICAL
+                              gravity = Gravity.CENTER
+                              addView(gorsel(o, 36), LinearLayout.LayoutParams(dp(40), dp(40)))
+                              addView(yazi(o.ad, 11f).apply { maxLines = 1 })
+                          }
+                          bagla(h, o)
+                          izgara.addView(h, ViewGroup.LayoutParams(minOf(dp(88), (resources.displayMetrics.widthPixels - dp(40)) / 4), dp(72)))
+                      }
+                      liste.addView(izgara)
+                      liste.addView(baslik("Tüm uygulamalar"))
+                  }
+                  uygulamalar.filter { it.ad.contains(aranan, ignoreCase = true) }.forEach { o ->
+                      val satir = yazi(o.ad, 15f).apply {
+                          gravity = Gravity.CENTER_VERTICAL
+                          val resim = o.simge?.constantState?.newDrawable()
+                          resim?.setBounds(0, 0, dp(30), dp(30))
+                          setCompoundDrawables(resim, null, null, null)
+                          compoundDrawablePadding = dp(12)
+                          setPadding(dp(4), dp(8), dp(4), dp(8))
+                      }
+                      bagla(satir, o)
+                      liste.addView(satir, LinearLayout.LayoutParams(-1, -2))
+                  }
+              }
+
+              private fun gucEylemi(eylem: Int) {
+                  val s = GucServisi.ornek
+                  if (s != null) s.performGlobalAction(eylem)
+                  else {
+                      bildir("Erişilebilirlik > Yüklü uygulamalar > Masaüstü iznini aç")
+                      startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                  }
+              }
+
+              private fun ac(k: String, pencere: Boolean = true) {
+                  menuKapat()
+                  try {
+                      if (k.startsWith("@k:")) { bul(k)?.let { klasorAc(it) }; return }
+                      when (k) {
+                          "@panel" -> startActivity(Intent(Settings.ACTION_SETTINGS))
+                          "@telefon" -> {
+                          val diger = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
+                              .map { it.activityInfo }
+                              .firstOrNull { it.packageName != packageName && it.packageName != "com.android.settings" }
+                          if (diger == null) startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+                          else startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                              .setClassName(diger.packageName, diger.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      }
+                      "@pc", "@cop" -> {
+                              val dosya = uygulamalar.find { it.anahtar.startsWith("com.sec.android.app.myfiles/") }
+                              if (dosya == null) startActivity(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")) else {
+                                  ac(dosya.anahtar)
+                                  if (k == "@cop") bildir("Dosyalarım menüsünden Çöp kutusu'na dokun")
+                              }
+                          }
+                          else -> {
+                              val niyet = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                                  .setComponent(ComponentName.unflattenFromString(k))
+                                  .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              val secenek = if (pencere) ActivityOptions.makeBasic() else null
+                              secenek?.let { s ->
+                                  val m = resources.displayMetrics
+                                  s.launchBounds = Rect(m.widthPixels / 10, m.heightPixels / 8, m.widthPixels * 9 / 10, m.heightPixels * 3 / 4)
+                                  runCatching {
+                                      ActivityOptions::class.java
+                                          .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
+                                          .invoke(s, 5)
+                                  }
+                              }
+                              startActivity(niyet, secenek?.toBundle())
+                              acik.add(k)
+                              ciz()
+                          }
+                      }
+                  } catch (e: Exception) {
+                      bildir("Açılamadı: ${e.javaClass.simpleName}")
+                  }
+              }
+          }
+          SON
+      - name: Dosya 2
+        run: |
+          cat > app/src/main/AndroidManifest.xml <<'SON'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <queries><intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.HOME" /></intent>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+                  <package android:name="com.sec.android.app.launcher" />
+              </queries>
+              <application android:label="R’Win" android:icon="@drawable/simge"
+                  android:theme="@android:style/Theme.Material.NoActionBar">
+                  <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.HOME" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".GucServisi" android:exported="false"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter><action android:name="android.accessibilityservice.AccessibilityService" /></intent-filter>
+                      <meta-data android:name="android.accessibilityservice" android:resource="@xml/guc" />
+                  </service>
+              </application>
+          </manifest>
+          SON
+      - name: Dosya 3
+        run: |
+          cat > app/build.gradle.kts <<'SON'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+          android {
+              namespace = "com.merhaba.masaustu"
+              compileSdk = 35
+              defaultConfig {
+                  applicationId = "com.merhaba.masaustu"
+                  minSdk = 29
+                  targetSdk = 35
+                  versionCode = 100
+                  versionName = "0.2"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = "17" }
+          }
+
+          android {
+              signingConfigs.getByName("debug") {
+                  storeFile = file("imza.p12")
+                  storeType = "pkcs12"
+                  storePassword = "android"
+                  keyAlias = "androiddebugkey"
+                  keyPassword = "android"
+              }
+              buildTypes.getByName("release").signingConfig = signingConfigs.getByName("debug")
+              lint { checkReleaseBuilds = false }
+          }
+          SON
+      - name: Surum numarasi
+        env:
+          NO: ${{ github.run_number }}
+        run: sed -i "s/versionCode = 100/versionCode = $((NO + 10))/" app/build.gradle.kts
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -15,8 +768,8 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: gradle assembleDebug
+      - run: gradle assembleRelease
       - uses: actions/upload-artifact@v4
         with:
           name: rwin-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: app/build/outputs/apk/release/app-release.apk
